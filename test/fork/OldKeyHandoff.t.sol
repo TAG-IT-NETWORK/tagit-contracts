@@ -58,6 +58,12 @@ contract OldKeyHandoffForkTest is Test, OldKeyHandoffPlan {
     /// IntegrationFactory storage: mapping(address => bool) _signers (forge inspect).
     uint256 internal constant IF_SIGNERS_SLOT = 10;
 
+    /// The block before the real run (2026-12-09, first transaction in block 69,644,059). The
+    /// tests that replay the hand-over fork here; the public node keeps about 1.8M blocks.
+    uint256 internal constant BLOCK_BEFORE_RUN = 69_644_058;
+    string internal rpcUrl;
+    bool internal alreadyHandedOver;
+
     uint256 internal supplyBefore;
     uint256 internal totalBefore;
     uint256 internal timelockTagitBefore;
@@ -68,11 +74,26 @@ contract OldKeyHandoffForkTest is Test, OldKeyHandoffPlan {
             vm.skip(true);
             return;
         }
-        vm.createSelectFork(rpc);
+        rpcUrl = rpc;
+        try vm.createSelectFork(rpc, BLOCK_BEFORE_RUN) returns (uint256) {}
+        catch {
+            vm.createSelectFork(rpc);
+        }
         assertEq(block.chainid, 84532, "not Base Sepolia");
+        alreadyHandedOver = IOwnableLike(TOKEN).owner() != OLD_KEY;
         supplyBefore = IERC20(TOKEN).balanceOf(OLD_KEY);
         totalBefore = IERC20(TOKEN).totalSupply();
         timelockTagitBefore = IERC20(TOKEN).balanceOf(TIMELOCK);
+    }
+
+    /// Tests that replay the hand-over need the chain as it was before the run. Once that
+    /// history is pruned they skip; test_live_handoverStaysComplete keeps watching.
+    modifier beforeRun() {
+        if (alreadyHandedOver) {
+            vm.skip(true);
+            return;
+        }
+        _;
     }
 
     function _runHandoff(address supplyTo) internal {
@@ -169,7 +190,7 @@ contract OldKeyHandoffForkTest is Test, OldKeyHandoffPlan {
         }
     }
 
-    function test_plan_matchesTheLiveChain() public view {
+    function test_plan_matchesTheLiveChain() public beforeRun {
         address[20] memory expected = _expectedOwned();
         for (uint256 i = 0; i < expected.length; i++) {
             assertEq(IOwnableLike(expected[i]).owner(), OLD_KEY, _hex(expected[i]));
@@ -198,7 +219,7 @@ contract OldKeyHandoffForkTest is Test, OldKeyHandoffPlan {
 
     // ─── After the hand-over ───────────────────────────────────────────────────
 
-    function test_handoff_leavesNothingInTheLiveDeployment() public {
+    function test_handoff_leavesNothingInTheLiveDeployment() public beforeRun {
         _runHandoff(TIMELOCK);
 
         (string[] memory found, uint256 n) = _leftWithOldKey();
@@ -229,14 +250,14 @@ contract OldKeyHandoffForkTest is Test, OldKeyHandoffPlan {
         assertEq(later, 2, "guardian + integration signer (not part of _handoff)");
     }
 
-    function test_handoff_canSendTheSupplyElsewhere() public {
+    function test_handoff_canSendTheSupplyElsewhere() public beforeRun {
         address pool = makeAddr("pool");
         _runHandoff(pool);
         assertEq(IERC20(TOKEN).balanceOf(pool), supplyBefore);
         assertEq(IERC20(TOKEN).balanceOf(OLD_KEY), 0);
     }
 
-    function test_handoff_refusesNoDestinationOrTheOldKey() public {
+    function test_handoff_refusesNoDestinationOrTheOldKey() public beforeRun {
         vm.expectRevert(abi.encodeWithSelector(BadSupplyDestination.selector, address(0)));
         this.handoffExternal(address(0));
         vm.expectRevert(abi.encodeWithSelector(BadSupplyDestination.selector, OLD_KEY));
@@ -252,7 +273,7 @@ contract OldKeyHandoffForkTest is Test, OldKeyHandoffPlan {
 
     // ─── Half-finished runs ────────────────────────────────────────────────────
 
-    function test_partialRun_harmlessPartIsFinishedOnTheNextRun() public {
+    function test_partialRun_harmlessPartIsFinishedOnTheNextRun() public beforeRun {
         vm.startPrank(OLD_KEY, OLD_KEY);
         IERC20(TOKEN).transfer(TIMELOCK, supplyBefore);
         IGovernedLike(STAKING).setGovernor(TIMELOCK);
@@ -270,7 +291,7 @@ contract OldKeyHandoffForkTest is Test, OldKeyHandoffPlan {
 
     /// Ownership landed but the governor did not: the re-run must not revert (it used to,
     /// blocking every later step); it reports the governor for the Timelock to set.
-    function test_partialRun_ownershipMovedBeforeTheGovernor() public {
+    function test_partialRun_ownershipMovedBeforeTheGovernor() public beforeRun {
         vm.prank(OLD_KEY);
         IOwnableLike(STAKING).transferOwnership(TIMELOCK);
 
@@ -286,7 +307,7 @@ contract OldKeyHandoffForkTest is Test, OldKeyHandoffPlan {
 
     /// wTAG's grant to the Timelock fails: the run stops and the old key keeps its roles
     /// (wTAG is never left without an admin).
-    function test_partialRun_wtagGrantFailsSoNothingIsRenounced() public {
+    function test_partialRun_wtagGrantFailsSoNothingIsRenounced() public beforeRun {
         vm.mockCallRevert(
             WTAG, abi.encodeWithSelector(IAccessControl.grantRole.selector, DEFAULT_ADMIN_ROLE, TIMELOCK), "no"
         );
@@ -299,7 +320,7 @@ contract OldKeyHandoffForkTest is Test, OldKeyHandoffPlan {
     /// wTAG's grant is accepted but grants nothing (what a failed grant looks like to a
     /// later transaction sent without --slow): the old key must NOT renounce, or wTAG would
     /// be left with no admin for good (it cannot be upgraded).
-    function test_partialRun_wtagGrantDidNotLandSoTheOldKeyKeepsItsRoles() public {
+    function test_partialRun_wtagGrantDidNotLandSoTheOldKeyKeepsItsRoles() public beforeRun {
         vm.mockCall(WTAG, abi.encodeWithSelector(IAccessControl.grantRole.selector, DEFAULT_ADMIN_ROLE, TIMELOCK), "");
         _runHandoff(TIMELOCK);
         vm.clearMockedCalls();
@@ -322,7 +343,7 @@ contract OldKeyHandoffForkTest is Test, OldKeyHandoffPlan {
     /// The real run signs with the old key's wallet (vm.sign(OLD_KEY, …)), which a test
     /// does not have. A stand-in signer is written into the factory's signer map, and the
     /// same digests, order and nonces are used: proves the message format and the swap.
-    function test_integrationSigners_swapWithTheScriptsMessages() public {
+    function test_integrationSigners_swapWithTheScriptsMessages() public beforeRun {
         (address standIn, uint256 standInKey) = makeAddrAndKey("stand-in signer");
         vm.store(INTEGRATION_FACTORY, keccak256(abi.encode(standIn, IF_SIGNERS_SLOT)), bytes32(uint256(1)));
 
@@ -345,7 +366,7 @@ contract OldKeyHandoffForkTest is Test, OldKeyHandoffPlan {
 
     // ─── The script's own guards and entry point ───────────────────────────────
 
-    function test_guard_refusesATimelockNobodyCanUse() public {
+    function test_guard_refusesATimelockNobodyCanUse() public beforeRun {
         vm.prank(TIMELOCK);
         IAccessControl(TIMELOCK).revokeRole(PROPOSER_ROLE, TIMELOCK_OPERATOR);
         assertFalse(_timelockIsUsable(), "no proposer");
@@ -356,19 +377,19 @@ contract OldKeyHandoffForkTest is Test, OldKeyHandoffPlan {
         assertEq(IOwnableLike(TOKEN).owner(), OLD_KEY, "nothing handed over");
     }
 
-    function test_guard_refusesTheExecutorGone() public {
+    function test_guard_refusesTheExecutorGone() public beforeRun {
         vm.prank(TIMELOCK);
         IAccessControl(TIMELOCK).revokeRole(EXECUTOR_ROLE, TIMELOCK_OPERATOR);
         assertFalse(_timelockIsUsable(), "no executor");
     }
 
-    function test_guard_refusesATimelockTheOldKeyStillHasASayIn() public {
+    function test_guard_refusesATimelockTheOldKeyStillHasASayIn() public beforeRun {
         vm.prank(TIMELOCK);
         IAccessControl(TIMELOCK).grantRole(CANCELLER_ROLE, OLD_KEY);
         assertFalse(_timelockIsUsable(), "old key is a canceller");
     }
 
-    function test_guard_refusesAnotherChain() public {
+    function test_guard_refusesAnotherChain() public beforeRun {
         OldKeyHandoff script = new OldKeyHandoff();
         vm.chainId(8453);
         vm.expectRevert(abi.encodeWithSelector(OldKeyHandoffPlan.WrongChain.selector, uint256(8453)));
@@ -376,7 +397,7 @@ contract OldKeyHandoffForkTest is Test, OldKeyHandoffPlan {
     }
 
     /// The script's entry point end to end (the signer swap skipped: no wallet in a test).
-    function test_script_runLeavesNothingButTheKnownLeftovers() public {
+    function test_script_runLeavesNothingButTheKnownLeftovers() public beforeRun {
         vm.setEnv("SKIP_INTEGRATION_SIGNERS", "true");
         OldKeyHandoff script = new OldKeyHandoff();
         script.run();
@@ -389,7 +410,7 @@ contract OldKeyHandoffForkTest is Test, OldKeyHandoffPlan {
 
     // ─── The old key can no longer act ─────────────────────────────────────────
 
-    function test_afterHandoff_theOldKeyIsRefusedEverywhere() public {
+    function test_afterHandoff_theOldKeyIsRefusedEverywhere() public beforeRun {
         _runHandoff(TIMELOCK);
 
         address[20] memory owned = _expectedOwned();
@@ -429,7 +450,7 @@ contract OldKeyHandoffForkTest is Test, OldKeyHandoffPlan {
         ITimelockOps(TIMELOCK).execute(target, 0, data, bytes32(0), salt);
     }
 
-    function test_afterHandoff_theTimelockCanUseWhatItGot() public {
+    function test_afterHandoff_theTimelockCanUseWhatItGot() public beforeRun {
         _runHandoff(TIMELOCK);
 
         _throughTimelock(WTAG_STAKING, abi.encodeWithSelector(IPausableLike.pause.selector), "pause");
@@ -460,5 +481,22 @@ contract OldKeyHandoffForkTest is Test, OldKeyHandoffPlan {
 
         _throughTimelock(TOKEN, abi.encodeWithSelector(IERC20.transfer.selector, someone, 1e18), "spend");
         assertEq(IERC20(TOKEN).balanceOf(someone), 1e18, "Timelock spent TAGIT");
+    }
+
+    // ─── The live chain, every day ──────────────────────────────────────────────
+
+    /// The hand-over ran on 2026-12-09. On today's chain the old key must still control
+    /// nothing in the live deployment but the Governor's guardian (a known leftover).
+    function test_live_handoverStaysComplete() public {
+        vm.createSelectFork(rpcUrl);
+        (string[] memory found, uint256 n) = _leftWithOldKey();
+        for (uint256 i = 0; i < n; i++) {
+            emit log_string(found[i]);
+        }
+        assertEq(n, 0, "something is back with the old key");
+        (uint256 powers, string memory first) = _oldKeyPowersAnywhere();
+        assertEq(powers, 0, first);
+        assertFalse(_isIntegrationSigner(OLD_KEY), "integration signer");
+        assertTrue(_timelockIsUsable(), "Timelock still usable");
     }
 }
