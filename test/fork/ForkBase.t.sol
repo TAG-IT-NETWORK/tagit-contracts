@@ -62,15 +62,12 @@ abstract contract ForkBase is Test {
     /// @notice Fork ID for Base Sepolia
     uint256 public baseSepoliaFork;
 
-    /// @notice Fallback fork block, used when FORK_BLOCK is not in the environment.
-    /// @dev The public Base Sepolia RPC prunes history older than ~1.8M blocks, so
-    ///      a hard-coded pin goes stale within weeks (this is what broke the daily
-    ///      job from 2026-09-07: block 44917834 vs earliest available 46000000).
-    ///      CI exports FORK_BLOCK = head - 64 on every run; set it locally for a
-    ///      reproducible session, and bump this default whenever it gets pruned.
-    uint256 public constant DEFAULT_FORK_BLOCK = 47_800_000;
-
-    /// @notice Block the fork was actually created at (FORK_BLOCK env or default)
+    /// @notice Block the fork was actually created at.
+    /// @dev FORK_BLOCK pins it (the daily fork job exports head - 64). Without it the
+    ///      fork is made at the latest block. There is no hard-coded fallback any more:
+    ///      the public Base Sepolia RPC prunes history older than ~1.8M blocks, so a
+    ///      pinned default went stale twice (block 44917834 broke the daily job from
+    ///      2026-09-07; block 47800000 broke every PR's test gate by 2026-12-09).
     uint256 public forkBlock;
 
     // ============================================
@@ -101,9 +98,10 @@ abstract contract ForkBase is Test {
 
         // Create fork - try environment variable first, fallback to public RPC
         string memory rpcUrl = _getRpcUrl();
-        forkBlock = vm.envOr("FORK_BLOCK", DEFAULT_FORK_BLOCK);
-        baseSepoliaFork = vm.createFork(rpcUrl, forkBlock);
+        uint256 pinned = vm.envOr("FORK_BLOCK", uint256(0));
+        baseSepoliaFork = pinned == 0 ? vm.createFork(rpcUrl) : vm.createFork(rpcUrl, pinned);
         vm.selectFork(baseSepoliaFork);
+        forkBlock = block.number;
 
         // Verify we are on Base Sepolia — the only live chain
         assertEq(block.chainid, 84532, "Should be Base Sepolia (chainId 84532)");
