@@ -32,7 +32,8 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
  *   - the Governor's guardian (setGuardian is governance-only and the Governor holds no
  *     role on the Timelock): needs a Governor upgrade by the Timelock afterwards.
  *   - the March 2026 deployment (an older Timelock where the old key is still proposer,
- *     an older token holding 7.78B, about 25 contracts): nothing live points at it.
+ *     an older token holding 7.78B, about 25 contracts): nothing live points at it, and
+ *     Artem put it out of scope on 2026-12-09.
  *
  * Every step is skipped when already done, so a run that stops half way is finished by
  * running it again. Order matters: setters that need the old key as owner or governor run
@@ -47,7 +48,8 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
  *     --broadcast --slow
  *   --slow is REQUIRED: it waits for each transaction before sending the next, so wTAG's
  *   renounces are never sent unless the Timelock's grants landed first.
- * Options: SUPPLY_TO=<address> (default: the Timelock).
+ * Options: SUPPLY_TO=<address> (default: the Timelock; Artem's decision 2026-12-09: the TAGIT
+ *   stay with the Timelock until the allocation spec, VEST-T03, says where they go).
  */
 abstract contract OldKeyHandoffPlan {
     error BadSupplyDestination(address to);
