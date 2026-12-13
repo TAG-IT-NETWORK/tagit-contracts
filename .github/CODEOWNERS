@@ -33,3 +33,5 @@
 # Review policy and automation
 /AGENTS.md                            @ArtemKozytskii
 /.github/workflows/                   @ArtemKozytskii
+/.gitleaks.toml                       @ArtemKozytskii
+/slither.config.json                  @ArtemKozytskii
