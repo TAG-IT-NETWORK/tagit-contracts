@@ -1,7 +1,11 @@
 name: Security Gate
 
+permissions:
+  contents: read
+
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     branches:
       - main
   push:
@@ -17,14 +21,17 @@ jobs:
     name: Slither Static Analysis
     runs-on: ubuntu-latest
     continue-on-error: true
+    outputs:
+      analysis: ${{ steps.analysis.outcome }}
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           submodules: recursive
 
       - name: Install Foundry
-        uses: foundry-rs/foundry-toolchain@v1
+        uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1
         with:
           version: v1.7.1
 
@@ -33,32 +40,22 @@ jobs:
         run: pip install slither-analyzer==0.11.5
 
       - name: Run Slither
-        # Advisory gate: print every finding, but only FAIL the check on HIGH-severity
-        # issues (--fail-high). The ~180 low/informational results (naming, dead-code,
-        # low-level-calls, immutable-suggestions) are reviewed in the log, not blockers.
-        #
-        # slither.config.json excludes ONLY the two `arbitrary-send-*` detectors: this
-        # codebase's architecture inherently and correctly trips them —
-        #   • TAGITAccount._call / _payPrefund  → ERC-4337, gated by onlyEntryPointOrOwner
-        #   • OfferEscrow.fundOffer             → enforces msg.sender == offer.buyer + EIP-712
-        #   • TAGITTreasury.emergencySweep      → 6/8 multisig over a hash binding `to` + nonce
-        #   • CCIPAdapter._sendResponse         → pays fees to the trusted Chainlink router
-        # All five current hits were manually reviewed as false positives. Every other
-        # HIGH detector (reentrancy-eth, delegatecall, suicidal, unchecked-transfer…)
-        # still fails the gate.
-        run: slither . --config-file slither.config.json --exclude-dependencies --fail-high
+        id: analysis
+        # Preserve the existing threshold and report only the exit status publicly.
+        run: slither . --config-file slither.config.json --exclude-dependencies --fail-high >/dev/null 2>&1
 
   forge-tests:
     name: Forge Tests (10k Fuzz Runs)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           submodules: recursive
 
       - name: Install Foundry
-        uses: foundry-rs/foundry-toolchain@v1
+        uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1
         with:
           version: v1.7.1
 
@@ -69,19 +66,20 @@ jobs:
         run: forge build
 
       - name: Run tests
-        run: forge test --fuzz-runs 10000
+        run: forge test --fuzz-runs 10000 >/dev/null 2>&1
 
   forge-coverage:
     name: Forge Coverage
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           submodules: recursive
 
       - name: Install Foundry
-        uses: foundry-rs/foundry-toolchain@v1
+        uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1
         with:
           version: v1.7.1
 
@@ -97,7 +95,7 @@ jobs:
         run: forge coverage --report lcov --no-match-test 'gasEfficiency'
 
       - name: Upload coverage artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: lcov-coverage
           path: lcov.info
@@ -106,14 +104,17 @@ jobs:
     name: Halmos Formal Verification
     runs-on: ubuntu-latest
     continue-on-error: true
+    outputs:
+      analysis: ${{ steps.analysis.outcome }}
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           submodules: recursive
 
       - name: Install Foundry
-        uses: foundry-rs/foundry-toolchain@v1
+        uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1
         with:
           version: v1.7.1
 
@@ -124,12 +125,13 @@ jobs:
         run: forge install
 
       - name: Run Halmos
+        id: analysis
         # Skip the check_BatchMint_* properties: Halmos cannot symbolically execute
         # functions that take dynamic-length array calldata (it raises an internal
         # NotConcreteError on the symbolic CALLDATACOPY size), so they error rather
         # than verify. Those batch paths are covered by fuzz + invariant tests.
         # All other StateInvariants properties are still symbolically verified.
-        run: halmos --contract StateInvariants --match-test '^check_(?!BatchMint)' --solver-timeout-assertion 120
+        run: halmos --contract StateInvariants --match-test '^check_(?!BatchMint)' --solver-timeout-assertion 120 >/dev/null 2>&1
 
   mythril-analysis:
     name: Mythril Analysis (Optional)
@@ -137,12 +139,13 @@ jobs:
     continue-on-error: true
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           submodules: recursive
 
       - name: Install Foundry
-        uses: foundry-rs/foundry-toolchain@v1
+        uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1
         with:
           version: v1.7.1
 
@@ -160,19 +163,20 @@ jobs:
           docker run -v ${{ github.workspace }}:/src
           mythril/myth analyze
           /src/src/core/TAGITCore.sol
-          --execution-timeout 90
+          --execution-timeout 90 >/dev/null 2>&1
 
   stride-tests:
     name: STRIDE Attack Vector Tests
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           submodules: recursive
 
       - name: Install Foundry
-        uses: foundry-rs/foundry-toolchain@v1
+        uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1
         with:
           version: v1.7.1
 
@@ -180,4 +184,26 @@ jobs:
         run: forge install
 
       - name: Run STRIDE tests
-        run: forge test --match-contract STRIDEAttackVectors -vvv
+        run: forge test --match-contract STRIDEAttackVectors -vvv >/dev/null 2>&1
+
+  security:
+    name: TAG IT / security
+    needs: [forge-tests, forge-coverage, stride-tests, slither-analysis, halmos-verification]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    timeout-minutes: 2
+    steps:
+      # The existing analysis jobs tolerate errors. Check the raw step outcomes too.
+      # Mythril remains optional. Foundry project and secret scan run independently.
+      - name: Verify required outcomes
+        env:
+          PASSED: >-
+            ${{ needs.forge-tests.result == 'success' &&
+                needs.forge-coverage.result == 'success' &&
+                needs.stride-tests.result == 'success' &&
+                needs.slither-analysis.result == 'success' &&
+                needs.slither-analysis.outputs.analysis == 'success' &&
+                needs.halmos-verification.result == 'success' &&
+                needs.halmos-verification.outputs.analysis == 'success' }}
+        run: test "$PASSED" = true

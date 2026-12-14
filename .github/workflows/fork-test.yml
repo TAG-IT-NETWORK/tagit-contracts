@@ -17,6 +17,9 @@
 # a blocker: the public fallback works.
 name: Fork Tests (Base Sepolia)
 
+permissions:
+  contents: read
+
 on:
   workflow_dispatch:
   pull_request:
@@ -36,12 +39,13 @@ jobs:
     name: Test against live Base Sepolia state
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           submodules: recursive
 
       - name: Install Foundry
-        uses: foundry-rs/foundry-toolchain@v1
+        uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1
         with:
           version: v1.7.1
 
@@ -49,9 +53,10 @@ jobs:
       # (error 4444 "pruned history unavailable"), so a block pinned in source
       # goes stale within weeks — that is why this job was red from 2026-09-07.
       # Pick head-64 at run time instead; ForkBase.t.sol reads FORK_BLOCK.
+      # Pull requests use the public endpoint. Only main may use a configured RPC.
       - name: Pick a recent fork block
         env:
-          BASE_SEPOLIA_RPC_URL: ${{ secrets.BASE_SEPOLIA_RPC_URL }}
+          BASE_SEPOLIA_RPC_URL: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && secrets.BASE_SEPOLIA_RPC_URL || '' }}
         run: |
           RPC="${BASE_SEPOLIA_RPC_URL:-https://sepolia.base.org}"
           HEAD=$(cast block-number --rpc-url "$RPC")
@@ -61,10 +66,10 @@ jobs:
 
       - name: Run fork tests
         env:
-          BASE_SEPOLIA_RPC_URL: ${{ secrets.BASE_SEPOLIA_RPC_URL }}
+          BASE_SEPOLIA_RPC_URL: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && secrets.BASE_SEPOLIA_RPC_URL || '' }}
         run: |
           if [ -z "$BASE_SEPOLIA_RPC_URL" ]; then
-            echo "::warning::BASE_SEPOLIA_RPC_URL not set, using the public endpoint (rate limited)"
+            echo "Using the public endpoint (rate limited)"
             export BASE_SEPOLIA_RPC_URL="https://sepolia.base.org"
           fi
           # ForkBase.t.sol calls vm.createFork() itself from BASE_SEPOLIA_RPC_URL,
@@ -74,7 +79,7 @@ jobs:
 
       - name: Verify deployed contracts have code
         env:
-          BASE_SEPOLIA_RPC_URL: ${{ secrets.BASE_SEPOLIA_RPC_URL }}
+          BASE_SEPOLIA_RPC_URL: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && secrets.BASE_SEPOLIA_RPC_URL || '' }}
         run: |
           RPC="${BASE_SEPOLIA_RPC_URL:-https://sepolia.base.org}"
           # Base Sepolia addresses from deployment-addresses.json, canonical
